@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D 陀螺儀 - 明亮實驗室版</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #f0f0f5; font-family: 'Segoe UI', sans-serif; }
+        
+        /* 向量圖例 - 改為深色背景以對比明亮場景 */
+        #legend {
+            position: absolute;
+            top: 20px; left: 20px;
+            color: #fff;
+            background: rgba(40, 44, 52, 0.9); /* 深色面板 */
+            padding: 15px;
+            border-radius: 8px;
+            pointer-events: none;
+            border-left: 4px solid #007acc;
+            font-size: 14px;
+            width: 220px;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.2);
+        }
+        h1 { margin: 0 0 12px 0; font-size: 1.1rem; letter-spacing: 1px; color: #fff; font-weight: 600;}
+        .legend-item { display: flex; align-items: center; margin-bottom: 8px; font-size: 0.95rem;}
+        .dot { width: 10px; height: 10px; border-radius: 50%; margin-right: 10px; display: inline-block; border: 1px solid rgba(255,255,255,0.3);}
+        
+        /* 顏色加深一點以便在亮背景看清楚 */
+        .color-L { background-color: #00e600; }
+        .color-G { background-color: #ff3333; }
+        .color-T { background-color: #d000d0; }
+        .color-Trail { background-color: #007acc; }
+
+        .sub-text { font-size: 0.75rem; color: #bbb; margin-left: 20px; margin-bottom: 4px; display: block;}
+    </style>
+</head>
+<body>
+
+<div id="legend">
+    <h1>物理向量圖例</h1>
+    <div class="legend-item"><span class="dot color-L"></span> 角動量 ($\vec{L}$)</div>
+    <span class="sub-text">方向：沿自轉軸</span>
+    <div class="legend-item"><span class="dot color-G"></span> 重力 ($m\vec{g}$)</div>
+    <span class="sub-text">方向：垂直向下</span>
+    <div class="legend-item"><span class="dot color-T"></span> 力矩 ($\vec{\tau}$)</div>
+    <span class="sub-text">方向：導致進動的原因</span>
+    <hr style="border-color: #555; margin: 10px 0;">
+    <div class="legend-item"><span class="dot color-Trail"></span> 運動軌跡</div>
+</div>
+
+<script type="importmap">
+  {
+    "imports": {
+      "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+      "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/",
+      "lil-gui": "https://unpkg.com/lil-gui@0.19.1/dist/lil-gui.esm.min.js"
+    }
+  }
+</script>
+
+<script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import GUI from 'lil-gui';
+
+    // --- 1. 場景與渲染器 (明亮風格) ---
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0xf0f0f5); // 柔和的灰白背景
+    scene.fog = new THREE.Fog(0xf0f0f5, 20, 100); // 霧氣與背景融合
+
+    const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 1000);
+    camera.position.set(16, 12, 16);
+    camera.lookAt(0, 4, 0);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // 使用 Standard 色調映射，色彩較自然
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.2; 
+    document.body.appendChild(renderer.domElement);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.maxPolarAngle = Math.PI / 2 - 0.05; // 避免看到地板下面
+
+    // --- 2. 燈光系統 (全域照明) ---
+    
+    // 半球光 (Hemisphere Light) - 模擬天空光，提供均勻亮度
+    // 參數：天空色, 地面色, 強度
+    const hemiLight = new THREE.HemisphereLight(0xffffff, 0x444444, 0.8);
+    hemiLight.position.set(0, 20, 0);
+    scene.add(hemiLight);
+
+    // 主光源 (Directional Light) - 產生陰影
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1.2);
+    dirLight.position.set(10, 20, 10);
+    dirLight.castShadow = true;
+    dirLight.shadow.mapSize.width = 2048;
+    dirLight.shadow.mapSize.height = 2048;
+    dirLight.shadow.camera.near = 0.5;
+    dirLight.shadow.camera.far = 50;
+    // 擴大陰影範圍
+    dirLight.shadow.camera.left = -15;
+    dirLight.shadow.camera.right = 15;
+    dirLight.shadow.camera.top = 15;
+    dirLight.shadow.camera.bottom = -15;
+    scene.add(dirLight);
+
+    // 補光 (Ambient)
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.3);
+    scene.add(ambientLight);
+
+    // --- 3. 地板 ---
+    // 使用 ShadowMaterial 讓地板本身透明，只顯示陰影，這樣背景色可以統一
+    // 或者使用一個漂亮的網格地板
+    const planeGeo = new THREE.PlaneGeometry(100, 100);
+    const planeMat = new THREE.MeshStandardMaterial({ 
+        color: 0xe0e0e5, // 比背景稍微深一點點的灰色地板
+        roughness: 0.8,
+        metalness: 0.1
+    });
+    const plane = new THREE.Mesh(planeGeo, planeMat);
+    plane.rotation.x = -Math.PI / 2;
+    plane.receiveShadow = true;
+    scene.add(plane);
+
+    const gridHelper = new THREE.GridHelper(50, 50, 0x888888, 0xcccccc);
+    gridHelper.position.y = 0.01;
+    scene.add(gridHelper);
+
+    // --- 4. 物理參數 ---
+    const physics = {
+        spinSpeed: 25.0,
+        tiltAngleDeg: 30.0,
+        gravity: 9.8,
+        wobble: 0.02,
+        mass: 2.0,
+        radius: 2.5,
+        shaftLength: 7.0,
+        simSpeed: 1.0,
+        showVectors: true,
+        vectorScale: 1.2,
+        showTrail: true,
+        momentOfInertia: 0,
+        precessionSpeed: 0,
+        clearTrail: function() { trailPoints.length = 0; trailGeo.setDrawRange(0, 0); }
+    };
+
+    // --- 5. 模型建立 ---
+    const gyroRoot = new THREE.Group();
+    scene.add(gyroRoot);
+
+    // 支點 (深灰色金屬)
+    const pivotMesh = new THREE.Mesh(
+        new THREE.SphereGeometry(0.25, 32, 32), 
+        new THREE.MeshStandardMaterial({color: 0x444444, metalness: 0.8, roughness: 0.2})
+    );
+    pivotMesh.castShadow = true;
+    gyroRoot.add(pivotMesh);
+
+    const tiltGroup = new THREE.Group();
+    gyroRoot.add(tiltGroup);
+
+    // 軸 (銀色不鏽鋼)
+    const shaftGeo = new THREE.CylinderGeometry(0.12, 0.12, 1, 32);
+    shaftGeo.translate(0, 0.5, 0); 
+    const shaftMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff, 
+        metalness: 0.9, 
+        roughness: 0.1
+    });
+    const shaftMesh = new THREE.Mesh(shaftGeo, shaftMat);
+    shaftMesh.castShadow = true;
+    tiltGroup.add(shaftMesh);
+
+    // 轉盤 (黃金/銅)
+    const diskGroup = new THREE.Group();
+    tiltGroup.add(diskGroup);
+
+    const diskGeo = new THREE.CylinderGeometry(1, 1, 0.5, 64);
+    const diskMat = new THREE.MeshStandardMaterial({
+        color: 0xffcc33, // 亮金色
+        metalness: 0.8, 
+        roughness: 0.15,
+    });
+    const diskMesh = new THREE.Mesh(diskGeo, diskMat);
+    diskMesh.castShadow = true;
+    diskGroup.add(diskMesh);
+    
+    // 花紋
+    const markerGeo = new THREE.BoxGeometry(0.6, 0.55, 1.85);
+    const markerMat = new THREE.MeshStandardMaterial({color: 0x222222, metalness: 0.5, roughness: 0.5});
+    const marker = new THREE.Mesh(markerGeo, markerMat);
+    marker.castShadow = true;
+    diskGroup.add(marker);
+
+    // --- 6. 向量與軌跡 ---
+    // 箭頭顏色稍微加深，確保在亮背景可見
+    const arrowL = new THREE.ArrowHelper(new THREE.Vector3(0,1,0), new THREE.Vector3(), 5, 0x00d200, 1, 0.5);
+    scene.add(arrowL);
+    
+    const arrowG = new THREE.ArrowHelper(new THREE.Vector3(0,-1,0), new THREE.Vector3(), 5, 0xcc0000, 0.8, 0.4);
+    scene.add(arrowG);
+    
+    const arrowT = new THREE.ArrowHelper(new THREE.Vector3(1,0,0), new THREE.Vector3(), 5, 0xb000b0, 0.8, 0.4);
+    scene.add(arrowT);
+
+    const MAX_TRAIL = 800;
+    const trailPoints = [];
+    const trailGeo = new THREE.BufferGeometry();
+    const trailPos = new Float32Array(MAX_TRAIL * 3);
+    trailGeo.setAttribute('position', new THREE.BufferAttribute(trailPos, 3));
+    // 軌跡改為深藍色
+    const trailMat = new THREE.LineBasicMaterial({ color: 0x007acc, linewidth: 2 });
+    const trailLine = new THREE.Line(trailGeo, trailMat);
+    scene.add(trailLine);
+
+    // --- 7. 邏輯迴圈 ---
+    function updateModelGeometry() {
+        shaftMesh.scale.set(1, physics.shaftLength, 1);
+        diskMesh.scale.set(physics.radius, 1, physics.radius);
+        marker.scale.set(physics.radius, 1, physics.radius);
+        diskGroup.position.y = physics.shaftLength * 0.8;
+    }
+
+    let time = 0;
+    let spinAngle = 0;
+    let precessionAngle = 0;
+    const vPivot = new THREE.Vector3(0,0,0);
+    const vCOM = new THREE.Vector3();
+    const vShaftDir = new THREE.Vector3();
+    const vGravity = new THREE.Vector3(0,-1,0);
+    const vTorque = new THREE.Vector3();
+
+    function animate() {
+        requestAnimationFrame(animate);
+        const dt = 0.016 * physics.simSpeed;
+        time += dt;
+
+        const I = 0.5 * physics.mass * Math.pow(physics.radius, 2);
+        physics.momentOfInertia = I;
+        const r_cm = physics.shaftLength * 0.8;
+        let omega_p = 0;
+        if (Math.abs(physics.spinSpeed) > 0.1) {
+            omega_p = (physics.mass * physics.gravity * r_cm) / (I * physics.spinSpeed);
+        }
+        physics.precessionSpeed = omega_p;
+
+        spinAngle += physics.spinSpeed * dt;
+        precessionAngle += omega_p * dt;
+        diskGroup.rotation.y = spinAngle;
+        const currentTilt = THREE.MathUtils.degToRad(physics.tiltAngleDeg) + Math.sin(time * 4) * physics.wobble;
+        tiltGroup.rotation.z = currentTilt;
+        gyroRoot.rotation.y = precessionAngle;
+
+        if (physics.showVectors) {
+            arrowL.visible = true; arrowG.visible = true; arrowT.visible = true;
+            diskGroup.getWorldPosition(vCOM);
+            vShaftDir.copy(vCOM).sub(vPivot).normalize();
+
+            arrowL.position.copy(vCOM);
+            arrowL.setDirection(vShaftDir);
+            const lenL = Math.min(Math.abs(physics.spinSpeed) * 0.15, 8) * physics.vectorScale;
+            arrowL.setLength(Math.max(lenL, 1.5));
+
+            arrowG.position.copy(vCOM);
+            arrowG.setDirection(vGravity);
+            arrowG.setLength(4 * physics.vectorScale);
+
+            const r_vec = new THREE.Vector3().copy(vCOM).sub(vPivot);
+            vTorque.crossVectors(r_vec, vGravity).normalize();
+            arrowT.position.copy(vCOM);
+            arrowT.setDirection(vTorque);
+            const tiltFactor = Math.abs(Math.sin(currentTilt));
+            const torqueLen = Math.max(tiltFactor * 5, 0.5) * physics.vectorScale;
+            arrowT.setLength(torqueLen);
+        } else {
+            arrowL.visible = false; arrowG.visible = false; arrowT.visible = false;
+        }
+
+        if (physics.showTrail) {
+            const tipLocal = new THREE.Vector3(0, physics.shaftLength, 0);
+            tipLocal.applyMatrix4(tiltGroup.matrix);
+            tipLocal.applyMatrix4(gyroRoot.matrix);
+            trailPoints.push(tipLocal.x, tipLocal.y, tipLocal.z);
+            if (trailPoints.length > MAX_TRAIL * 3) trailPoints.splice(0, 3);
+            const positions = trailGeo.attributes.position.array;
+            for(let i=0; i<trailPoints.length; i++) positions[i] = trailPoints[i];
+            trailGeo.setDrawRange(0, trailPoints.length / 3);
+            trailGeo.attributes.position.needsUpdate = true;
+        } else {
+            trailGeo.setDrawRange(0, 0);
+        }
+
+        controls.update();
+        renderer.render(scene, camera);
+    }
+
+    // --- 8. GUI ---
+    const gui = new GUI({ title: '控制台', width: 280 });
+    // 讓 GUI 在亮背景下使用深色主題
+    gui.domElement.style.marginTop = "20px";
+    
+    const fGeo = gui.addFolder('幾何與質量');
+    fGeo.add(physics, 'mass', 0.5, 10).name('圓盤質量 kg').onChange(updateModelGeometry);
+    fGeo.add(physics, 'radius', 1, 4).name('圓盤半徑 m').onChange(updateModelGeometry);
+    fGeo.add(physics, 'shaftLength', 3, 8).name('軸長 m').onChange(updateModelGeometry);
+
+    const fMotion = gui.addFolder('運動設定');
+    fMotion.add(physics, 'spinSpeed', 10, 100).name('自轉速度 ω');
+    fMotion.add(physics, 'tiltAngleDeg', 0, 85).name('傾斜角度 θ');
+    fMotion.add(physics, 'gravity', -2, 20).name('重力 g');
+    fMotion.add(physics, 'wobble', 0, 0.1).name('擾動幅度');
+    fMotion.add(physics, 'simSpeed', 0, 2).name('時間速度');
+
+    const fVis = gui.addFolder('視覺選項');
+    fVis.add(physics, 'showVectors').name('顯示向量');
+    fVis.add(physics, 'vectorScale', 0.5, 2.0).name('向量大小');
+    fVis.add(physics, 'showTrail').name('顯示軌跡');
+    fVis.add(physics, 'clearTrail').name('清除軌跡');
+
+    const fData = gui.addFolder('即時數據');
+    fData.add(physics, 'momentOfInertia').name('轉動慣量 I').disable().listen().decimals(2);
+    fData.add(physics, 'precessionSpeed').name('進動速度 Ωp').disable().listen().decimals(3);
+
+    updateModelGeometry();
+    animate();
+
+    window.addEventListener('resize', () => {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+</script>
+
+</body>
+</html>
